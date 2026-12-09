@@ -16,8 +16,8 @@
 ## 安装
 
 ```bash
-git clone git@github.com:1yx/douyu-cli.git 
-ln -s ./douyu-cli/douyu ~/.local/bin/douyu
+git clone git@github.com:1yx/douyu-cli.git
+ln -s "$PWD/douyu" ~/.local/bin/douyu
 ```
 ## 用法
 
