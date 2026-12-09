@@ -7,7 +7,7 @@
 # 原理: betard→真实rid; homeH5Enc→签名JS; getH5Play 取流，失败自动回退 hlsH5Preview 单档。
 #       getH5Play 对 python TLS 指纹返回 -9，故该请求走 curl。
 #       未登录/cookie 过期时斗鱼会把画质压到高清(rate=2)，--rate 无效，脚本会警告。
-# ponytail: 斗鱼改签名 JS 时自动降级预览流而非报错；修 getH5Play 路径时先看 homeH5Enc 盐格式
+# 注意: 斗鱼改签名 JS 时自动降级到预览流而非报错；修 getH5Play 路径时先看 homeH5Enc 盐格式
 set -euo pipefail
 
 rid=; cookie_file=; rate=; show_rates=0
