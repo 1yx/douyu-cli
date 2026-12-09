@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# 斗鱼直播间播放器（mpv 硬解，绕开网页端高占用）
+# 用法: douyu <房间号> [--cookie 文件] [--rate N | --rates]
+#   --rates    列出画质档位，不播放
+#   --rate N   指定画质；默认原画(最高档, rate=0)
+#   --cookie F 指定 cookie 文件(Netscape 格式)；默认 ~/.config/douyu/cookies.txt
+# 原理: betard→真实rid; homeH5Enc→签名JS; getH5Play 取流，失败自动回退 hlsH5Preview 单档。
+#       getH5Play 对 python TLS 指纹返回 -9，故该请求走 curl。
+#       未登录/cookie 过期时斗鱼会把画质压到高清(rate=2)，--rate 无效，脚本会警告。
+# ponytail: 斗鱼改签名 JS 时自动降级预览流而非报错；修 getH5Play 路径时先看 homeH5Enc 盐格式
+set -euo pipefail
+
+rid=; cookie_file=; rate=; show_rates=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --rates)  show_rates=1; shift ;;
+    --rate)   rate=$2; shift 2 ;;
+    --cookie) cookie_file=$2; shift 2 ;;
+    *) if [[ -z "$rid" ]]; then rid=$1; else cookie_file=$1; fi; shift ;;
+  esac
+done
+[[ -n "$rid" ]] || { grep '^#' "$0" | sed 's/^# \?//'; exit 1; }
+[[ -z "$cookie_file" && -f "$HOME/.config/douyu/cookies.txt" ]] && cookie_file="$HOME/.config/douyu/cookies.txt"
+export rid cookie_file rate show_rates
+
+url=$(uv run -q --with requests --with pyexecjs python3 - <<'PY'
+import sys, time, hashlib, html, re, os, json, subprocess, requests, execjs
+
+rid = os.environ['rid']
+cookie_file = os.environ.get('cookie_file', '')
+rate_arg = os.environ.get('rate', '')
+show_rates = os.environ['show_rates'] == '1'
+
+s = requests.Session()
+s.headers['User-Agent'] = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                          'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36')
+
+bet_r = s.get(f'https://www.douyu.com/betard/{rid}', timeout=10)
+if not bet_r.text.startswith('{'):
+    sys.exit(f'betard 非 JSON(HTTP {bet_r.status_code}): {bet_r.text[:60]!r} — 房间号 {rid} 不存在或被拦截')
+bet = bet_r.json()
+room = bet.get('room') or {}
+real = str(room.get('room_id') or rid)
+if room.get('show_status') != 1:
+    sys.exit('房间未开播或不存在')
+
+did = '10000000000000000000000000001501'
+if cookie_file:
+    import http.cookiejar
+    jar = http.cookiejar.MozillaCookieJar(cookie_file)
+    jar.load(ignore_discard=True, ignore_expires=True)
+    for c in jar:
+        s.cookies.set_cookie(c)
+    exp = next((c.expires for c in jar if c.name == 'acf_auth'), None)
+    if exp and exp < time.time():
+        print('警告: cookie 中 acf_auth 已过期，请求会被当未登录，画质将被压到高清；请重新导出 cookies.txt', file=sys.stderr)
+    did = next((c.value for c in s.cookies if c.name in ('acf_did', 'dy_did')), did)
+
+def preview_url():
+    """免签名预览流（单档），全画质接口挂掉时的兜底。"""
+    t13 = str(int(time.time() * 1000))
+    auth = hashlib.md5((real + t13).encode()).hexdigest()
+    r = s.post('https://playweb.douyucdn.cn/lapi/live/hlsH5Preview/' + real,
+               headers={'rid': real, 'time': t13, 'auth': auth},
+               data={'rid': real, 'did': did}, timeout=10).json()
+    d = r.get('data') if isinstance(r, dict) else None
+    if isinstance(d, dict) and d.get('rtmp_live'):
+        return d['rtmp_url'].rstrip('/') + '/' + d['rtmp_live']
+    return None
+
+def h5play(extra):
+    """getH5Play 走 curl：python TLS 指纹会被 -9 拒绝。"""
+    crptext = (s.get(f'https://www.douyu.com/swf_api/homeH5Enc?rids={real}', timeout=10)
+               .json().get('data') or {}).get('room' + real)
+    if not crptext:
+        raise RuntimeError('homeH5Enc 无数据')
+    res = execjs.compile(re.sub(r'eval.*?;}', 'strc;}', crptext)).call('ub98484234')
+    salt = re.search(r'xx0\+xx1\+xx2\+"([^"]*)"', res).group(1)
+    fs = re.sub(r'return rt;}\);?', 'return rt;}', res).replace('(function (', 'function sign(')
+    tt = str(int(time.time()))
+    rb = hashlib.md5((real + did + tt + salt).encode()).hexdigest()
+    params = execjs.compile(fs.replace('CryptoJS.MD5(cb).toString()', '"' + rb + '"')) \
+                 .call('sign', real, did, tt)
+    cmd = ['curl', '-s', '-m', '12', '-X', 'POST',
+           f'https://www.douyu.com/lapi/live/getH5Play/{real}',
+           '-H', f'Referer: https://www.douyu.com/{real}',
+           '--data', params + extra]
+    if cookie_file:
+        cmd += ['-b', cookie_file]
+    return json.loads(subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout)
+
+final = None
+try:
+    r = h5play('&cdn=&rate=-1&ver=Douyu_223061205&iar=1&ive=1&hevc=0&fa=0')
+    if r.get('error') != 0:
+        raise RuntimeError(f'getH5Play error={r.get("error")} {r.get("msg")}')
+    d = r['data']
+    rates = d.get('multirates') or []
+    cdns = [c.get('cdn') for c in d.get('cdnsWithName', []) if c.get('cdn')]
+    cdn = next((c for c in cdns if not c.startswith('scdn')), cdns[0] if cdns else 'ws-h5')
+    if show_rates:
+        print(f'CDN: {", ".join(cdns) or cdn}', file=sys.stderr)
+        for mr in rates:
+            print(f"  rate={mr.get('rate'):>2}  {mr.get('name')}", file=sys.stderr)
+        sys.exit()
+    want = int(rate_arg) if rate_arg else next(
+        (m['rate'] for m in rates if m['rate'] == 0),
+        rates[0]['rate'] if rates else 0)
+    r2 = h5play(f'&cdn={cdn}&rate={want}&ver=Douyu_223061205&iar=1&ive=1&hevc=0&fa=0')
+    if r2.get('error') != 0:
+        raise RuntimeError(f'getH5Play error={r2.get("error")} {r2.get("msg")}')
+    name = next((m['name'] for m in rates if m['rate'] == want), f'rate{want}')
+    got = r2['data'].get('rate')
+    if got is not None and got != want:
+        print(f'警告: 请求 {name} 未生效，服务端实际下发 '
+              f'{next((m["name"] for m in rates if m["rate"] == got), f"rate{got}")}'
+              '（未登录/cookie 过期会被压档）', file=sys.stderr)
+    print(f'{name} @ {cdn}', file=sys.stderr)
+    final = html.unescape(r2['data']['rtmp_url']).rstrip('/') + '/' + \
+            html.unescape(r2['data']['rtmp_live'])
+except Exception as e:
+    if show_rates:
+        sys.exit(f'画质列表获取失败: {e}')
+    print(f'全画质接口失败({e})，回退预览流', file=sys.stderr)
+
+if final is None and not show_rates:
+    final = preview_url()
+if final is None:
+    sys.exit('取流失败：全画质与预览接口均不可用')
+print(final)
+PY
+)
+
+if [[ -n "$url" ]]; then
+  exec mpv --title="斗鱼 $rid" "$url"
+fi
