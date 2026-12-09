@@ -22,10 +22,11 @@ ln -s "$PWD/douyu" ~/.local/bin/douyu
 ## 用法
 
 ```
-douyu <房间号> [--cookie 文件] [--rate N | --rates]
+douyu <房间号> [--cookie 文件] [--rate N | --rates] [--daemon]
   --rates    列出画质档位，不播放
   --rate N   指定画质；默认原画
   --cookie F 指定 Netscape 格式 cookie 文件；默认 ~/.config/douyu/cookies.txt
+  --daemon   mpv 后台运行，关闭终端不中断；mpv 日志追加到 ~/.config/douyu/mpv-<房间号>.log
 ```
 
 ```bash
@@ -33,6 +34,7 @@ douyu 9999                      # 匿名，默认原画档
 douyu 9999 --rates              # 只读 CDN 和画质档位
 douyu 9999 --rate 8             # 指定蓝光8M
 douyu 9999 --cookie ~/c.txt     # 显式指定 cookie 文件
+douyu 9999 --daemon             # 后台播放，关掉终端也不中断
 ```
 
 ## Cookie（登录态）

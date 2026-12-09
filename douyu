@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 # 斗鱼直播间播放器（mpv 硬解，绕开网页端高占用）
-# 用法: douyu <房间号> [--cookie 文件] [--rate N | --rates]
+# 用法: douyu <房间号> [--cookie 文件] [--rate N | --rates] [--daemon]
 #   --rates    列出画质档位，不播放
 #   --rate N   指定画质；默认原画(最高档, rate=0)
 #   --cookie F 指定 cookie 文件(Netscape 格式)；默认 ~/.config/douyu/cookies.txt
+#   --daemon   mpv 后台运行，关闭终端不中断；日志追加到 ~/.config/douyu/mpv-<房间号>.log
 # 原理: betard→真实rid; homeH5Enc→签名JS; getH5Play 取流，失败自动回退 hlsH5Preview 单档。
 #       getH5Play 对 python TLS 指纹返回 -9，故该请求走 curl。
 #       未登录/cookie 过期时斗鱼会把画质压到高清(rate=2)，--rate 无效，脚本会警告。
 # 注意: 斗鱼改签名 JS 时自动降级到预览流而非报错；修 getH5Play 路径时先看 homeH5Enc 盐格式
 set -euo pipefail
 
-rid=; cookie_file=; rate=; show_rates=0
+rid=; cookie_file=; rate=; show_rates=0; daemon=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --rates)  show_rates=1; shift ;;
+    --daemon) daemon=1; shift ;;
     --rate)   rate=$2; shift 2 ;;
     --cookie) cookie_file=$2; shift 2 ;;
     *) if [[ -z "$rid" ]]; then rid=$1; else cookie_file=$1; fi; shift ;;
@@ -132,5 +134,14 @@ PY
 )
 
 if [[ -n "$url" ]]; then
-  exec mpv --title="斗鱼 $rid" "$url"
+  if [[ "$daemon" == 1 ]]; then
+    # nohup 忽略 SIGHUP，stdio 脱离终端，关窗不影响播放；mpv 输出按房间追加到日志，终端只回报 PID
+    dir=$HOME/.config/douyu; log=$dir/mpv-$rid.log
+    mkdir -p "$dir"
+    echo "=== $(date '+%F %T')" >>"$log"
+    nohup mpv --title="斗鱼 $rid" "$url" </dev/null >>"$log" 2>&1 &
+    echo "mpv 已后台运行 (PID $!)，日志 $log" >&2
+  else
+    exec mpv --title="斗鱼 $rid" "$url"
+  fi
 fi
