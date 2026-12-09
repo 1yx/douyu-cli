@@ -19,7 +19,7 @@ while [[ $# -gt 0 ]]; do
     *) if [[ -z "$rid" ]]; then rid=$1; else cookie_file=$1; fi; shift ;;
   esac
 done
-[[ -n "$rid" ]] || { grep '^#' "$0" | sed 's/^# \?//'; exit 1; }
+[[ -n "$rid" ]] || { grep '^# ' "$0" | sed -E 's/^# ?//'; exit 1; }
 [[ -z "$cookie_file" && -f "$HOME/.config/douyu/cookies.txt" ]] && cookie_file="$HOME/.config/douyu/cookies.txt"
 export rid cookie_file rate show_rates
 
